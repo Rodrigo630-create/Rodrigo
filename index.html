@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Controle de Mão Mobile</title>
+    
+    <!-- Importando MediaPipe -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #000;
+            overflow: hidden; /* Impede rolagem */
+            font-family: sans-serif;
+        }
+
+        .container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        /* Vídeo da câmera (escondido, mas necessário) */
+        .input_video {
+            display: none;
+            transform: scaleX(-1); /* Espelha a imagem */
+        }
+
+        /* Canvas onde desenhamos */
+        .output_canvas {
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 100%;
+            height: 100%;
+            transform: scaleX(-1); /* Espelha o desenho */
+        }
+
+        /* Tela de Início (Overlay) */
+        #start-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.8);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+            color: white;
+            text-align: center;
+        }
+
+        button {
+            padding: 15px 30px;
+            font-size: 1.2rem;
+            background: #007bff;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            margin-top: 20px;
+        }
+
+        .ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 10px;
+            border-radius: 8px;
+            color: white;
+            pointer-events: none;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <!-- Tela de Início -->
+        <div id="start-overlay">
+            <h1>Controle de Mão</h1>
+            <p>Permita o uso da câmera</p>
+            <button id="start-btn">INICIAR CÂMERA</button>
+        </div>
+
+        <div class="ui-layer">
+            <div id="statusText" style="font-weight: bold; color: #00ff00;">Aguardando...</div>
+            <div style="font-size: 0.8rem; color: #ccc;">
+                - Dedo Indicador: Desenha<br>
+                - Mão Fechada: Move a tela
+            </div>
+        </div>
+        
+        <video class="input_video" playsinline></video>
+        <canvas class="output_canvas"></canvas>
+    </div>
+
+    <script>
+        const videoElement = document.getElementsByClassName('input_video')[0];
+        const canvasElement = document.getElementsByClassName('output_canvas')[0];
+        const canvasCtx = canvasElement.getContext('2d');
+        const statusText = document.getElementById('statusText');
+        const startOverlay = document.getElementById('start-overlay');
+        const startBtn = document.getElementById('start-btn');
+
+        // Variáveis de desenho
+        let isDrawing = false;
+        let lastX = 0;
+        let lastY = 0;
+        
+        // Variáveis de movimento (Pan)
+        let offsetX = 0;
+        let offsetY = 0;
+        let lastPanX = 0;
+        let lastPanY = 0;
+
+        function resizeCanvas() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        function onResults(results) {
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            // Aplicar movimento da tela
+            canvasCtx.translate(offsetX, offsetY);
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                const indexTip = landmarks[8];
+                const indexPip = landmarks[6]; // Base do indicador
+
+                const x = indexTip.x * canvasElement.width;
+                const y = indexTip.y * canvasElement.height;
+
+                // Lógica: Se a ponta do dedo está acima da base (y menor), está esticado
+                const isIndexUp = indexTip.y < indexPip.y;
+
+                if (isIndexUp) {
+                    // MODO DESENHO
+                    statusText.innerText = "Modo: DESENHAR";
+                    statusText.style.color = "#00ff00";
+                    
+                    if (isDrawing) {
+                        canvasCtx.beginPath();
+                        canvasCtx.moveTo(lastX, lastY);
+                        canvasCtx.lineTo(x, y);
+                        canvasCtx.strokeStyle = "#00FF00";
+                        canvasCtx.lineWidth = 5;
+                        canvasCtx.lineCap = "round";
+                        canvasCtx.stroke();
+                    }
+                    isDrawing = true;
+                } else {
+                    // MODO MOVIMENTO (PUNHO)
+                    statusText.innerText = "Modo: MOVER TELA";
+                    statusText.style.color = "#ff0000";
+                    isDrawing = false;
+
+                    // Lógica de Pan
+                    if (lastPanX > 0) {
+                        const dx = x - lastPanX;
+                        const dy = y - lastPanY;
+                        offsetX += dx;
+                        offsetY += dy;
+                    }
+                }
+
+                lastX = x;
+                lastY = y;
+                lastPanX = x;
+                lastPanY = y;
+
+                // Desenhar a mão detectada
+                drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#00FF00', lineWidth: 1});
+                drawLandmarks(canvasCtx, landmarks, {color: '#FF0000', lineWidth: 1, radius: 3});
+            }
+            canvasCtx.restore();
+        }
+
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults(onResults);
+
+        // Iniciar Câmera ao clicar no botão
+        startBtn.addEventListener('click', () => {
+            startOverlay.style.display = 'none';
+            
+            const camera = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                },
+                width: 1280,
+                height: 720,
+                facingMode: "user" // Usa a câmera frontal
+            });
+            camera.start();
+        });
+    </script>
+</body>
+</html>
